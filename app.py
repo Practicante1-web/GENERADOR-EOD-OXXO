@@ -97,12 +97,12 @@ F_NEGRITA, F_EXTRA, F_SEMI = registrar_montserrat()
 
 
 def leer_logo():
-    """Logo de OXXO: archivo logo_oxxo.png junto a app.py (si existe)."""
+    """Logo de OXXO: cualquier imagen junto a app.py cuyo nombre tenga la palabra 'logo'."""
     import os
-    for nombre in ("logo_oxxo.png", "logo_oxxo.jpg", "logo.png"):
-        ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), nombre)
-        if os.path.exists(ruta):
-            with open(ruta, "rb") as f:
+    carpeta = os.path.dirname(os.path.abspath(__file__))
+    for nombre in sorted(os.listdir(carpeta)):
+        if "logo" in nombre.lower() and nombre.lower().endswith((".png", ".jpg", ".jpeg")):
+            with open(os.path.join(carpeta, nombre), "rb") as f:
                 return f.read()
     return None
 
@@ -1469,36 +1469,12 @@ def crear_pdf(datos, manuales, tablas):
         historia += [Spacer(1, 12), KeepTogether([fila])]
     historia.append(Spacer(1, 24))
 
-    # ---------------- Otras preguntas ----------------
-    planeaba = tablas["planeaba"]
-    frase_planeaba = ""
-    if not planeaba.empty:
-        fila_si = planeaba[planeaba["Respuesta"].str.lower().isin(["si", "sí"])]
-        pct_si = int(fila_si["%"].iloc[0]) if not fila_si.empty else 0
-        frase_planeaba = (f"<b>{pct_si}%</b> ya tenía planeado venir al OXXO; "
-                          f"el <b>{100 - pct_si}%</b> entró sin haberlo planeado.")
-    t_frec = top(tablas["frecuencia"], 1)
-    frase_frec = (f"Lo más común es venir <b>{escape(t_frec[0][0])} "
-                  f"{'vez' if t_frec[0][0] == '1' else 'veces'} por semana</b> ({t_frec[0][1]}%)."
-                  if t_frec else "")
-    historia += seccion(
-        "Otras preguntas",
-        dos_columnas(
-            bloque_tarjeta("Visitas por semana", frase_frec, lista_top(tablas["frecuencia"], ancho=A)),
-            bloque_tarjeta("¿Planeaba venir?", frase_planeaba),
-        ),
-        bloque_tarjeta("¿Por qué no fue al OXXO más cercano?",
-                       frase_top(tablas["no_visito"], "La razón principal es"),
-                       lista_top(tablas["no_visito"], ancho=ANCHO_UTIL - 28, color=AZUL),
-                       ancho=ANCHO_UTIL),
-    )
-
     # ---------------- Servicio ----------------
     nota_servicio = (f"{datos['servicio_promedio']} / 5" if datos["servicio_promedio"] != "" else "N/D")
     historia += seccion(
         "Servicio",
         dos_columnas(
-            tarjeta([Paragraph("CALIFICACIÓN PROMEDIO", E_EYEBROW), Spacer(1, 6),
+            tarjeta([Paragraph("10 · CALIFICACIÓN DEL SERVICIO", E_EYEBROW), Spacer(1, 6),
                      Paragraph(nota_servicio, E_GRANDE), Spacer(1, 6),
                      Paragraph(frase_top(tablas["servicio"], "La nota que más dieron fue") or "", E_FRASE)]),
             tarjeta([Paragraph("PERCEPCIÓN", E_EYEBROW), Spacer(1, 6),
@@ -1967,20 +1943,7 @@ for k in range(0, len(PREGUNTAS_APP), 2):
             if clave_p == "alternativa":
                 st.caption("Los nombres escritos distinto (D1 / d1, Carrulla / Carulla…) se agrupan solos.")
 
-st.header("5. Otras preguntas")
-
-h3, h4 = st.columns(2)
-with h3:
-    st.subheader("Visitas por semana")
-    grafico_barras_app(tablas["frecuencia"], horizontal=False)
-with h4:
-    st.subheader("¿Planeaba venir al OXXO?")
-    grafico_dona_app(tablas["planeaba"])
-
-st.subheader("¿Por qué no visitó el OXXO más cercano?")
-grafico_barras_app(tablas["no_visito"])
-
-st.header("6. Servicio")
+st.header("5. Calificación del servicio")
 
 st.subheader("Calificación del servicio")
 grafico_barras_app(tablas["servicio"], max_filas=10)
@@ -2056,7 +2019,7 @@ else:
         st.dataframe(tabla_conteos, hide_index=True, use_container_width=True)
 
 
-st.header("7. Información manual")
+st.header("6. Información manual")
 st.info("Lo que dejes vacío no aparece en el PDF. Lo que viene de la app ya está escrito, y lo puedes corregir.")
 
 # Percepción: el último cierre que escribió la encuestadora en la app
@@ -2151,7 +2114,7 @@ manuales = {
     "fotos": fotos,
 }
 
-st.header("8. Generar reporte")
+st.header("7. Generar reporte")
 
 if not nombre_tienda.strip():
     st.caption("Tip: escribe el nombre de la tienda para que aparezca junto al CR en el PDF.")
