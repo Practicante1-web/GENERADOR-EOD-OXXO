@@ -15,6 +15,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
     BaseDocTemplate,
@@ -45,16 +46,88 @@ st.set_page_config(
 # COLORES (inspirados en OXXO)
 # =========================================================
 
-HEX_ROJO = "#DA291C"
+HEX_ROJO = "#D71920"
+HEX_ROJO_OSCURO = "#A9151B"
 HEX_AMARILLO = "#FFC72C"
+HEX_AZUL = "#26384A"
+HEX_GRIS_CLARO = "#F2F4F7"
+HEX_GRIS = "#8B929B"
+HEX_TEXTO = "#252525"
 
 ROJO = colors.HexColor(HEX_ROJO)
+ROJO_OSCURO = colors.HexColor(HEX_ROJO_OSCURO)
 AMARILLO = colors.HexColor(HEX_AMARILLO)
-AMARILLO_SUAVE = colors.HexColor("#FFF4D6")
-TEXTO = colors.HexColor("#2B2B2B")
-GRIS = colors.HexColor("#6B6B6B")
-GRIS_SUAVE = colors.HexColor("#F5F5F5")
-GRIS_LINEA = colors.HexColor("#E3E3E3")
+AZUL = colors.HexColor(HEX_AZUL)
+BLANCO = colors.HexColor("#FFFFFF")
+AMARILLO_SUAVE = colors.HexColor("#FFF6DB")
+TEXTO = colors.HexColor(HEX_TEXTO)
+GRIS = colors.HexColor(HEX_GRIS)
+GRIS_SUAVE = colors.HexColor(HEX_GRIS_CLARO)
+GRIS_LINEA = colors.HexColor("#E3E7EC")
+NARANJA = AZUL  # segundo color de las listas
+
+
+# ---------------------------------------------------------
+# Tipografía Montserrat (títulos y cifras). Se descarga sola
+# la primera vez; si no hay internet se usa Helvetica.
+# ---------------------------------------------------------
+
+def registrar_montserrat():
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    import os, tempfile
+    base = "https://raw.githubusercontent.com/JulietaUla/Montserrat/master/fonts/ttf/"
+    nombres = {}
+    for peso in ("Bold", "ExtraBold", "SemiBold"):
+        ruta = os.path.join(tempfile.gettempdir(), f"Montserrat-{peso}.ttf")
+        try:
+            if not os.path.exists(ruta) or os.path.getsize(ruta) < 100000:
+                r = requests.get(base + f"Montserrat-{peso}.ttf", timeout=15)
+                r.raise_for_status()
+                with open(ruta, "wb") as f:
+                    f.write(r.content)
+            pdfmetrics.registerFont(TTFont(f"Montserrat-{peso}", ruta))
+            nombres[peso] = f"Montserrat-{peso}"
+        except Exception:
+            nombres[peso] = "Helvetica-Bold"
+    return nombres["Bold"], nombres["ExtraBold"], nombres["SemiBold"]
+
+
+F_NEGRITA, F_EXTRA, F_SEMI = registrar_montserrat()
+
+
+def leer_logo():
+    """Logo de OXXO: archivo logo_oxxo.png junto a app.py (si existe)."""
+    import os
+    for nombre in ("logo_oxxo.png", "logo_oxxo.jpg", "logo.png"):
+        ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), nombre)
+        if os.path.exists(ruta):
+            with open(ruta, "rb") as f:
+                return f.read()
+    return None
+
+st.markdown(f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Inter:wght@400;600&display=swap');
+.stApp {{ background: #FFFFFF; }}
+html, body, [class*="css"], .stMarkdown, p, label {{ font-family: 'Inter', Arial, sans-serif; color: {HEX_TEXTO}; }}
+h1 {{ font-family: 'Montserrat', sans-serif !important; font-weight: 800 !important; color: {HEX_ROJO} !important; }}
+h2, h3 {{ font-family: 'Montserrat', sans-serif !important; font-weight: 600 !important; color: {HEX_AZUL} !important; }}
+h2 {{ margin-top: 1.6rem; padding-bottom: .35rem; border-bottom: 1px solid #E3E7EC; }}
+h2::before {{ content: ""; display: inline-block; width: 5px; height: 22px; border-radius: 3px;
+             background: {HEX_ROJO}; margin-right: 10px; vertical-align: -3px; }}
+[data-testid="stMetric"] {{ background: #FFFFFF; border: 1px solid #E3E7EC; border-radius: 12px;
+                            padding: 14px 18px; box-shadow: 0 2px 8px rgba(38,56,74,0.06); }}
+[data-testid="stMetricValue"] {{ color: {HEX_ROJO}; font-family: 'Montserrat', sans-serif; font-weight: 700; }}
+[data-testid="stMetricLabel"] p {{ color: {HEX_GRIS}; }}
+.stButton button, .stDownloadButton button {{ background: {HEX_ROJO}; color: white; border: 0;
+                                              border-radius: 8px; padding: .5rem 1.4rem; font-weight: 600; }}
+.stButton button:hover, .stDownloadButton button:hover {{ background: {HEX_ROJO_OSCURO}; color: white; }}
+[data-testid="stSidebar"] {{ background: {HEX_GRIS_CLARO}; }}
+</style>
+""", unsafe_allow_html=True)
+
+
 
 
 # =========================================================
@@ -320,6 +393,21 @@ def cargar_eod_arcgis(usuario, clave):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
+def nombres_tiendas(usuario, clave):
+    """Diccionario CR -> nombre de la tienda, leído de TIENDASEP26 una sola vez."""
+    token = token_arcgis(usuario, clave)
+    _, registros = consultar_capa(URL_TIENDAS, token)
+    nombres = {}
+    for r in registros:
+        at = r.get("attributes", {})
+        cr = str(at.get("CR") or "").strip()
+        nombre = str(at.get("NAME") or "").strip()
+        if cr and nombre:
+            nombres[cr] = nombre
+    return nombres
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def coordenadas_tienda(usuario, clave, cr):
     """Latitud, longitud y nombre de la tienda en TIENDASEP26."""
     token = token_arcgis(usuario, clave)
@@ -409,7 +497,7 @@ def grafico_barras_app(tabla, horizontal=True, max_filas=8, altura=None):
     color = alt.condition(
         "datum.Destacado",
         alt.value(HEX_ROJO),
-        alt.value(HEX_AMARILLO),
+        alt.value("#B9C1CB"),
     )
     tooltip = ["Respuesta", "Cantidad", alt.Tooltip("%", title="%")]
 
@@ -441,7 +529,7 @@ def grafico_dona_app(tabla):
         st.caption("Sin respuestas registradas.")
         return
     d = tabla.copy()
-    paleta = [HEX_ROJO, HEX_AMARILLO, "#9B9B9B", "#5A5A5A"]
+    paleta = [HEX_ROJO, HEX_AZUL, HEX_AMARILLO, HEX_GRIS]
     grafico = alt.Chart(d).mark_arc(innerRadius=55).encode(
         theta="Cantidad:Q",
         color=alt.Color(
@@ -472,23 +560,23 @@ def estilo(nombre, **kwargs):
 
 
 E_TEXTO = estilo("texto", fontSize=9.5, leading=14)
-E_SUBTITULO = estilo("sub", fontName="Helvetica-Bold", fontSize=9.5, leading=12)
+E_SUBTITULO = estilo("sub", fontName=F_NEGRITA, fontSize=9.5, leading=12)
 E_CELDA = estilo("celda", fontSize=8.5, leading=10.5)
 E_CELDA_C = estilo("celda_c", fontSize=8.5, leading=10.5, alignment=TA_CENTER)
-E_ENCABEZADO = estilo("enc", fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=colors.white)
-E_ENCABEZADO_C = estilo("enc_c", fontName="Helvetica-Bold", fontSize=8, leading=10,
+E_ENCABEZADO = estilo("enc", fontName=F_NEGRITA, fontSize=8, leading=10, textColor=colors.white)
+E_ENCABEZADO_C = estilo("enc_c", fontName=F_NEGRITA, fontSize=8, leading=10,
                         textColor=colors.white, alignment=TA_CENTER)
 E_NOTA = estilo("nota", fontSize=7, leading=9, textColor=GRIS)
-E_KPI_VALOR = estilo("kpi_v", fontName="Helvetica-Bold", fontSize=20, leading=23, textColor=ROJO)
+E_KPI_VALOR = estilo("kpi_v", fontName=F_NEGRITA, fontSize=20, leading=23, textColor=ROJO)
 E_KPI_LABEL = estilo("kpi_l", fontSize=7.5, leading=9.5, textColor=GRIS)
 E_DATO_LABEL = estilo("dato_l", fontSize=7, leading=9, textColor=GRIS)
-E_DATO_VALOR = estilo("dato_v", fontName="Helvetica-Bold", fontSize=9.5, leading=12)
+E_DATO_VALOR = estilo("dato_v", fontName=F_NEGRITA, fontSize=9.5, leading=12)
 E_PIE_FOTO = estilo("pie", fontSize=7.5, leading=9, textColor=GRIS, alignment=TA_CENTER)
 E_VACIO = estilo("vacio", fontName="Helvetica-Oblique", fontSize=8.5, textColor=GRIS)
 E_INSIGHT = estilo("insight", fontSize=9.5, leading=13.5)
-E_NUMERO = estilo("num", fontName="Helvetica-Bold", fontSize=12, leading=14,
+E_NUMERO = estilo("num", fontName=F_NEGRITA, fontSize=12, leading=14,
                   textColor=colors.white, alignment=TA_CENTER)
-E_CHIP_VALOR = estilo("chip_v", fontName="Helvetica-Bold", fontSize=14, leading=16,
+E_CHIP_VALOR = estilo("chip_v", fontName=F_NEGRITA, fontSize=14, leading=16,
                       textColor=ROJO, alignment=TA_CENTER)
 E_CHIP_LABEL = estilo("chip_l", fontSize=7.5, leading=9, textColor=GRIS, alignment=TA_CENTER)
 
@@ -518,22 +606,25 @@ class TituloSeccion(Flowable):
     def __init__(self, texto, ancho=ANCHO_UTIL):
         super().__init__()
         self.texto = texto.upper()
+        self.texto_original = texto
         self.ancho = ancho
-        self.alto = 0.95 * cm
+        self.alto = 1.05 * cm
 
     def wrap(self, *args):
         return self.ancho, self.alto
 
     def draw(self):
         c = self.canv
+        c.setFillColor(AZUL)
+        c.setFont(F_NEGRITA, 15)
+        c.drawString(0, 0.36 * cm, self.texto_original)
         c.setFillColor(ROJO)
-        c.setFont("Helvetica-Bold", 12)
-        c.drawString(0, 0.38 * cm, self.texto)
+        c.rect(0, 0.08 * cm, 1.2 * cm, 0.09 * cm, stroke=0, fill=1)
         c.setFillColor(AMARILLO)
-        c.rect(0, 0.12 * cm, 1.4 * cm, 0.12 * cm, stroke=0, fill=1)
+        c.rect(1.2 * cm, 0.08 * cm, 0.4 * cm, 0.09 * cm, stroke=0, fill=1)
         c.setStrokeColor(GRIS_LINEA)
-        c.setLineWidth(0.6)
-        c.line(1.55 * cm, 0.18 * cm, self.ancho, 0.18 * cm)
+        c.setLineWidth(0.5)
+        c.line(1.75 * cm, 0.125 * cm, self.ancho, 0.125 * cm)
 
 
 class BarrasVerticales(Flowable):
@@ -578,12 +669,12 @@ class BarrasVerticales(Flowable):
         for i, (etq, val) in enumerate(zip(self.etiquetas, self.valores)):
             x_centro = espacio * i + espacio / 2
             h = alto_util * val / maximo
-            c.setFillColor(ROJO if i == indice_max else AMARILLO)
+            c.setFillColor(ROJO if i == indice_max else colors.HexColor("#B9C1CB"))
             c.rect(x_centro - ancho_barra / 2, base_y, ancho_barra, max(h, 1), stroke=0, fill=1)
 
             if self.mostrar_todos or i == indice_max:
                 c.setFillColor(TEXTO)
-                c.setFont("Helvetica-Bold", 7 if n > 10 else 7.5)
+                c.setFont(F_NEGRITA, 7 if n > 10 else 7.5)
                 c.drawCentredString(x_centro, base_y + h + 3, f"{int(val)}")
 
             if i % cada == 0 or i == indice_max:
@@ -603,7 +694,7 @@ class BarrasVerticales(Flowable):
 class Dona(Flowable):
     """Gráfico de dona con el dato principal en el centro y leyenda."""
 
-    PALETA = [ROJO, AMARILLO, colors.HexColor("#9B9B9B"), colors.HexColor("#5A5A5A")]
+    PALETA = [ROJO, AZUL, AMARILLO, GRIS]
 
     def __init__(self, tabla, ancho, alto=3.5 * cm, centro="", sub=""):
         super().__init__()
@@ -643,7 +734,7 @@ class Dona(Flowable):
         c.circle(cx, cy, r * 0.6, stroke=0, fill=1)
 
         c.setFillColor(ROJO)
-        c.setFont("Helvetica-Bold", 14)
+        c.setFont(F_NEGRITA, 14)
         c.drawCentredString(cx, cy - 2, self.centro)
         if self.sub:
             c.setFillColor(GRIS)
@@ -657,12 +748,12 @@ class Dona(Flowable):
             c.setFillColor(self.PALETA[i % len(self.PALETA)])
             c.roundRect(x_ley, y, 8, 8, 1.5, stroke=0, fill=1)
             c.setFillColor(TEXTO)
-            c.setFont("Helvetica-Bold", 9)
+            c.setFont(F_NEGRITA, 9)
             c.drawString(x_ley + 13, y, f"{pct}%")
             c.setFont("Helvetica", 8)
             c.setFillColor(GRIS)
             c.drawString(
-                x_ley + 13 + stringWidth(f"{pct}%", "Helvetica-Bold", 9) + 4, y,
+                x_ley + 13 + stringWidth(f"{pct}%", F_NEGRITA, 9) + 4, y,
                 recortar(f"{resp} ({cant})", "Helvetica", 8,
                          self.ancho - x_ley - 45)
             )
@@ -733,8 +824,9 @@ def tabla_pdf(tabla, encabezado="RESPUESTA", ancho=ANCHO_COL, agrupar=True, max_
 class BarraPorcentaje(Flowable):
     """Barrita amarilla del % dentro de las tablas."""
 
-    def __init__(self, pct, ancho, alto=5):
+    def __init__(self, pct, ancho, alto=5, color=None):
         super().__init__()
+        self.color = color or AMARILLO
         self.pct = max(0, min(100, float(pct or 0)))
         self.ancho = ancho
         self.alto = alto
@@ -748,7 +840,7 @@ class BarraPorcentaje(Flowable):
         c.setFillColor(GRIS_LINEA)
         c.roundRect(0, 0, self.ancho, self.alto, r, stroke=0, fill=1)
         if self.pct > 0:
-            c.setFillColor(AMARILLO)
+            c.setFillColor(self.color)
             c.roundRect(0, 0, max(self.alto, self.ancho * self.pct / 100), self.alto, r, stroke=0, fill=1)
 
 
@@ -762,6 +854,111 @@ def dona(tabla, ancho=ANCHO_COL, **kw):
     if tabla is None or tabla.empty:
         return None
     return Dona(tabla, ancho, **kw)
+
+
+# ---------------------------------------------------------
+# Texto claro en vez de gráficos
+# ---------------------------------------------------------
+
+E_LISTA = estilo("lista", fontSize=9.5, leading=12)
+E_LISTA_PCT = estilo("lista_pct", fontName=F_NEGRITA, fontSize=9.5, leading=12,
+                     textColor=ROJO, alignment=2)
+E_FRASE = estilo("frase", fontSize=10, leading=14.5)
+E_EYEBROW = estilo("eyebrow", fontName=F_NEGRITA, fontSize=8, leading=10,
+                   textColor=ROJO)
+E_GRANDE = estilo("grande", fontName=F_NEGRITA, fontSize=26, leading=28, textColor=ROJO)
+
+
+def top(tabla, n=1):
+    """Primeras n filas de una tabla de frecuencias (sin vacíos)."""
+    if tabla is None or tabla.empty:
+        return []
+    t = tabla.sort_values("Cantidad", ascending=False).head(n)
+    return [(str(r["Respuesta"]), int(r["%"]), int(r["Cantidad"])) for _, r in t.iterrows()]
+
+
+def frase_top(tabla, inicio, final="", minusculas=True):
+    """'El principal motivo es cercanía (46%), seguido de precio (30%).'"""
+    t = top(tabla, 2)
+    if not t:
+        return ""
+    f = (lambda x: x.lower()) if minusculas else (lambda x: x)
+    r1, p1, _ = t[0]
+    texto = f"{inicio} <b>{escape(f(r1))}</b> (<b>{p1}%</b>)"
+    if len(t) > 1:
+        r2, p2, _ = t[1]
+        texto += f", seguido de {escape(f(r2))} ({p2}%)"
+    return texto + (final or ".")
+
+
+def lista_top(tabla, n=4, ancho=ANCHO_COL, color=None):
+    """Lista ordenada: nombre, barrita y porcentaje. Fácil de leer."""
+    filas = top(tabla, n)
+    if not filas:
+        return Paragraph("Sin respuestas registradas.", E_VACIO)
+    ancho_pct = 1.2 * cm
+    ancho_nombre = ancho * 0.48
+    ancho_barra = ancho - ancho_nombre - ancho_pct
+    datos = [[Paragraph(escape(r), E_LISTA), BarraPorcentaje(p, ancho_barra - 8, alto=6, color=color or ROJO),
+              Paragraph(f"{p}%", E_LISTA_PCT)] for r, p, _ in filas]
+    t = Table(datos, colWidths=[ancho_nombre, ancho_barra, ancho_pct])
+    t.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LINEBELOW", (0, 0), (-1, -2), 0.5, GRIS_LINEA),
+    ]))
+    return t
+
+
+def tarjeta(contenido, ancho=ANCHO_COL, fondo=None):
+    """Tarjeta blanca redondeada, como en los videos."""
+    if not isinstance(contenido, list):
+        contenido = [contenido]
+    t = Table([[contenido]], colWidths=[ancho])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), fondo or BLANCO),
+        ("BOX", (0, 0), (-1, -1), 0.6, GRIS_LINEA),
+        ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        ("TOPPADDING", (0, 0), (-1, -1), 12),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 13),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]))
+    return t
+
+
+def bloque_tarjeta(etiqueta, frase, contenido=None, ancho=ANCHO_COL):
+    """Etiqueta roja + frase clara + (lista opcional), dentro de una tarjeta."""
+    partes = [Paragraph(escape(etiqueta.upper()), E_EYEBROW), Spacer(1, 5)]
+    partes.append(Paragraph(frase or "Sin respuestas registradas.", E_FRASE if frase else E_VACIO))
+    if contenido is not None:
+        partes += [Spacer(1, 8), contenido]
+    return tarjeta(partes, ancho=ancho)
+
+
+def lista_resumen(frases):
+    """Puntos clave numerados (círculo rojo + texto)."""
+    frases = [f for f in frases if f]
+    if not frases:
+        return None
+    filas = [[Paragraph(str(i + 1), E_NUMERO), Paragraph(f, E_FRASE)] for i, f in enumerate(frases)]
+    t = Table(filas, colWidths=[0.75 * cm, ANCHO_UTIL - 28 - 0.75 * cm])
+    estilos = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (1, 0), (1, -1), 10),
+        ("LEFTPADDING", (0, 0), (0, -1), 0),
+        ("RIGHTPADDING", (0, 0), (0, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]
+    for i in range(len(filas)):
+        estilos.append(("BACKGROUND", (0, i), (0, i), ROJO))
+    t.setStyle(TableStyle(estilos))
+    return tarjeta(t, ancho=ANCHO_UTIL)
 
 
 def dos_columnas(izquierda, derecha):
@@ -802,11 +999,13 @@ def tarjetas_kpi(kpis):
             colWidths=[ancho],
         )
         tarjeta.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), GRIS_SUAVE),
-            ("LINEABOVE", (0, 0), (-1, 0), 3, AMARILLO),
-            ("LEFTPADDING", (0, 0), (-1, -1), 10),
-            ("TOPPADDING", (0, 0), (-1, 0), 9),
-            ("BOTTOMPADDING", (0, -1), (-1, -1), 9),
+            ("BACKGROUND", (0, 0), (-1, -1), BLANCO),
+            ("BOX", (0, 0), (-1, -1), 0.6, GRIS_LINEA),
+            ("LINEBEFORE", (0, 0), (0, -1), 3, AMARILLO),
+            ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12),
+            ("TOPPADDING", (0, 0), (-1, 0), 11),
+            ("BOTTOMPADDING", (0, -1), (-1, -1), 11),
             ("TOPPADDING", (0, 1), (-1, 1), 0),
         ]))
         celdas.append(tarjeta)
@@ -854,11 +1053,11 @@ def caja_texto(texto, ancho=ANCHO_UTIL, fondo=AMARILLO_SUAVE, borde=AMARILLO):
     t = Table([[contenido]], colWidths=[ancho])
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), fondo),
-        ("LINEBEFORE", (0, 0), (0, -1), 3, borde),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 9),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        ("TOPPADDING", (0, 0), (-1, -1), 11),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
     ]))
     return t
 
@@ -958,7 +1157,7 @@ def bloque_insights(insights):
     if not filas:
         return None
 
-    t = Table(filas, colWidths=[0.9 * cm, ANCHO_UTIL - 0.9 * cm])
+    t = Table(filas, colWidths=[0.9 * cm, ANCHO_UTIL - 28 - 0.9 * cm])
     estilos = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (1, 0), (1, -1), 12),
@@ -1004,64 +1203,91 @@ def grilla_fotos(fotos):
 # ENCABEZADOS Y PIE DE PÁGINA
 # =========================================================
 
-ALTO_BANDA_PORTADA = 3.5 * cm
-ALTO_BANDA_INTERNA = 1.15 * cm
+ALTO_BANDA_PORTADA = 5.6 * cm
+ALTO_BANDA_INTERNA = 1.35 * cm
+
+
+def dibujar_logo(c, doc, x, y_centro, alto):
+    """Dibuja el logo conservando sus proporciones. Devuelve el ancho usado."""
+    if not doc.info_logo:
+        return 0
+    try:
+        img = ImageReader(BytesIO(doc.info_logo))
+        w, h = img.getSize()
+        ancho = alto * w / h
+        c.drawImage(img, x, y_centro - alto / 2, ancho, alto, mask="auto")
+        return ancho
+    except Exception:
+        return 0
 
 
 def dibujar_pie(c, doc):
     c.setStrokeColor(GRIS_LINEA)
-    c.setLineWidth(0.6)
+    c.setLineWidth(0.5)
     c.line(MARGEN, 1.35 * cm, ANCHO_PAGINA - MARGEN, 1.35 * cm)
     c.setFont("Helvetica", 7.5)
     c.setFillColor(GRIS)
-    c.drawString(MARGEN, 0.9 * cm, f"Estudio Origen-Destino · {doc.info_titulo_corto}")
+    c.drawString(MARGEN, 0.9 * cm, f"Inteligencia de Expansión OXXO Colombia · {doc.info_titulo_corto}")
     c.drawRightString(
         ANCHO_PAGINA - MARGEN, 0.9 * cm,
         f"Generado el {doc.info_generado}   ·   Página {doc.page}"
     )
+    c.setFillColor(ROJO)
+    c.rect(0, 0, ANCHO_PAGINA, 0.12 * cm, stroke=0, fill=1)
 
 
 def pagina_portada(c, doc):
     c.saveState()
+    arriba = ALTO_PAGINA - 1.25 * cm
 
+    # Logo a la izquierda, etiqueta a la derecha
+    dibujar_logo(c, doc, MARGEN, arriba, 1.05 * cm)
+    c.setFillColor(GRIS)
+    c.setFont(F_SEMI, 7.5)
+    c.drawRightString(ANCHO_PAGINA - MARGEN, arriba + 0.1 * cm, "INTELIGENCIA DE EXPANSIÓN")
+    c.setFont("Helvetica", 7.5)
+    c.drawRightString(ANCHO_PAGINA - MARGEN, arriba - 0.3 * cm, "OXXO Colombia")
+
+    # Etiqueta del estudio
+    y = ALTO_PAGINA - 2.45 * cm
     c.setFillColor(ROJO)
-    c.rect(0, ALTO_PAGINA - ALTO_BANDA_PORTADA, ANCHO_PAGINA, ALTO_BANDA_PORTADA, stroke=0, fill=1)
-    c.setFillColor(AMARILLO)
-    c.rect(0, ALTO_PAGINA - ALTO_BANDA_PORTADA - 0.22 * cm, ANCHO_PAGINA, 0.22 * cm, stroke=0, fill=1)
-
-    # Etiqueta superior
-    c.setFillColor(AMARILLO)
-    c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(MARGEN, ALTO_PAGINA - 1.0 * cm, "REPORTE EOD  ·  ESTUDIO ORIGEN-DESTINO")
-
-    # Píldora con el CR
-    texto_cr = f"CR  {doc.info_cr}"
-    ancho_pill = stringWidth(texto_cr, "Helvetica-Bold", 10) + 0.7 * cm
-    y_pill = ALTO_PAGINA - 1.85 * cm
-    c.setFillColor(AMARILLO)
-    c.roundRect(MARGEN, y_pill, ancho_pill, 0.62 * cm, 0.31 * cm, stroke=0, fill=1)
-    c.setFillColor(ROJO)
-    c.setFont("Helvetica-Bold", 10)
-    c.drawString(MARGEN + 0.35 * cm, y_pill + 0.2 * cm, texto_cr)
+    c.setFont(F_NEGRITA, 8.5)
+    c.drawString(MARGEN, y, "REPORTE EOD  ·  ESTUDIO ORIGEN-DESTINO")
 
     # Nombre de la tienda
     nombre = doc.info_nombre or "Tienda estudiada"
-    estilo_titulo = estilo("titulo", fontName="Helvetica-Bold", fontSize=21,
-                           leading=24, textColor=colors.white)
-    if len(nombre) > 34:
-        estilo_titulo.fontSize = 16
-        estilo_titulo.leading = 19
-    p = Paragraph(texto_seguro(nombre), estilo_titulo)
-    _, h = p.wrap(ANCHO_UTIL * 0.68, 2 * cm)
-    p.drawOn(c, MARGEN, y_pill - 0.25 * cm - h)
+    tam = 26 if len(nombre) <= 30 else 20
+    est = estilo("titulo", fontName=F_EXTRA, fontSize=tam, leading=tam + 3, textColor=TEXTO)
+    p = Paragraph(texto_seguro(nombre), est)
+    _, h = p.wrap(ANCHO_UTIL * 0.68, 3 * cm)
+    p.drawOn(c, MARGEN, y - 0.25 * cm - h)
+    y_base = y - 0.25 * cm - h
+
+    # CR en píldora amarilla
+    texto_cr = f"CR {doc.info_cr}"
+    ancho_pill = stringWidth(texto_cr, F_NEGRITA, 9) + 0.6 * cm
+    c.setFillColor(AMARILLO)
+    c.roundRect(MARGEN, y_base - 0.8 * cm, ancho_pill, 0.55 * cm, 0.12 * cm, stroke=0, fill=1)
+    c.setFillColor(TEXTO)
+    c.setFont(F_NEGRITA, 9)
+    c.drawString(MARGEN + 0.3 * cm, y_base - 0.62 * cm, texto_cr)
 
     # Periodo
     if doc.info_periodo:
-        c.setFillColor(colors.white)
-        c.setFont("Helvetica", 7.5)
-        c.drawRightString(ANCHO_PAGINA - MARGEN, ALTO_PAGINA - 1.75 * cm, "PERIODO DE MEDICIÓN")
-        c.setFont("Helvetica-Bold", 10.5)
-        c.drawRightString(ANCHO_PAGINA - MARGEN, ALTO_PAGINA - 2.25 * cm, doc.info_periodo)
+        c.setFillColor(GRIS)
+        c.setFont(F_SEMI, 7.5)
+        c.drawRightString(ANCHO_PAGINA - MARGEN, y - 0.75 * cm, "PERIODO DE MEDICIÓN")
+        c.setFillColor(AZUL)
+        c.setFont(F_NEGRITA, 11)
+        c.drawRightString(ANCHO_PAGINA - MARGEN, y - 1.3 * cm, doc.info_periodo)
+
+    # Línea de cierre del encabezado
+    y_linea = ALTO_PAGINA - ALTO_BANDA_PORTADA
+    c.setFillColor(ROJO)
+    c.rect(MARGEN, y_linea, 2.2 * cm, 0.1 * cm, stroke=0, fill=1)
+    c.setStrokeColor(GRIS_LINEA)
+    c.setLineWidth(0.5)
+    c.line(MARGEN + 2.3 * cm, y_linea + 0.05 * cm, ANCHO_PAGINA - MARGEN, y_linea + 0.05 * cm)
 
     dibujar_pie(c, doc)
     c.restoreState()
@@ -1069,20 +1295,22 @@ def pagina_portada(c, doc):
 
 def pagina_interna(c, doc):
     c.saveState()
+    y = ALTO_PAGINA - 0.75 * cm
+    ancho_logo = dibujar_logo(c, doc, MARGEN, y, 0.6 * cm)
+    x_texto = MARGEN + (ancho_logo + 0.35 * cm if ancho_logo else 0)
+    c.setFillColor(AZUL)
+    c.setFont(F_NEGRITA, 9.5)
+    c.drawString(x_texto, y - 0.15 * cm,
+                 recortar(doc.info_titulo_corto, F_NEGRITA, 9.5, ANCHO_UTIL * 0.7))
+    c.setFillColor(GRIS)
+    c.setFont(F_SEMI, 7.5)
+    c.drawRightString(ANCHO_PAGINA - MARGEN, y - 0.12 * cm, "REPORTE EOD")
     c.setFillColor(ROJO)
-    c.rect(0, ALTO_PAGINA - ALTO_BANDA_INTERNA, ANCHO_PAGINA, ALTO_BANDA_INTERNA, stroke=0, fill=1)
-    c.setFillColor(AMARILLO)
-    c.rect(0, ALTO_PAGINA - ALTO_BANDA_INTERNA - 0.12 * cm, ANCHO_PAGINA, 0.12 * cm, stroke=0, fill=1)
-
-    c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 9.5)
-    c.drawString(
-        MARGEN, ALTO_PAGINA - 0.72 * cm,
-        recortar(doc.info_titulo_corto, "Helvetica-Bold", 9.5, ANCHO_UTIL * 0.75)
-    )
-    c.setFont("Helvetica", 8)
-    c.drawRightString(ANCHO_PAGINA - MARGEN, ALTO_PAGINA - 0.72 * cm, "REPORTE EOD")
-
+    c.rect(MARGEN, ALTO_PAGINA - ALTO_BANDA_INTERNA, 1.2 * cm, 0.07 * cm, stroke=0, fill=1)
+    c.setStrokeColor(GRIS_LINEA)
+    c.setLineWidth(0.5)
+    c.line(MARGEN + 1.25 * cm, ALTO_PAGINA - ALTO_BANDA_INTERNA + 0.035 * cm,
+           ANCHO_PAGINA - MARGEN, ALTO_PAGINA - ALTO_BANDA_INTERNA + 0.035 * cm)
     dibujar_pie(c, doc)
     c.restoreState()
 
@@ -1108,9 +1336,10 @@ def crear_pdf(datos, manuales, tablas):
     )
     doc.info_cr = cr
     doc.info_nombre = nombre
-    doc.info_titulo_corto = f"CR {cr} · {nombre}" if nombre else f"CR {cr}"
+    doc.info_titulo_corto = f"{nombre}  ·  CR {cr}" if nombre else f"CR {cr}"
     doc.info_periodo = str(datos["periodo"] or "")
     doc.info_generado = datetime.now().strftime("%d/%m/%Y")
+    doc.info_logo = manuales.get("logo")
 
     pie = 1.9 * cm
     frame_portada = Frame(
@@ -1129,131 +1358,152 @@ def crear_pdf(datos, manuales, tablas):
     ])
 
     h, m = datos["hombres"], datos["mujeres"]
+    total_genero = h + m
 
     historia = [NextPageTemplate("interna")]
 
-    # ---------------- Resumen ----------------
+    # ---------------- Cifras clave ----------------
     historia.append(tarjetas_kpi([
-        (datos["encuestas"], "Encuestas realizadas"),
+        (datos["encuestas"], "Personas encuestadas"),
         (f"{datos['edad_promedio']} años" if datos["edad_promedio"] != "" else "N/D",
          "Edad promedio"),
         (f"{datos['servicio_promedio']} / 5" if datos["servicio_promedio"] != "" else "N/D",
          "Calificación del servicio"),
-        (f"{datos['estrato']}" if datos["estrato"] not in ("", "N/D") else "N/D",
-         f"Estrato principal · {datos['estrato_porcentaje']}%"),
+        (f"Estrato {datos['estrato']}" if datos["estrato"] not in ("", "N/D") else "N/D",
+         f"El más común ({datos['estrato_porcentaje']}%)"),
     ]))
-    historia.append(Spacer(1, 8))
+    historia.append(Spacer(1, 18))
 
-    dia_pico = datos["dia_mas_encuestas"]
-    if datos["cantidad_dia_mas"]:
-        dia_pico = f"{dia_pico} ({datos['cantidad_dia_mas']})"
-
-    historia.append(fila_datos([
-        ("Inicio", datos["inicio"]),
-        ("Finalización", datos["finalizacion"]),
-        ("Día con más encuestas", dia_pico),
-        ("Hora pico", datos["hora_pico"]),
-    ]))
-    historia.append(Spacer(1, 16))
+    # ---------------- Lo más importante (texto) ----------------
+    frases = []
+    if total_genero:
+        mayoria = "mujeres" if m > h else "hombres"
+        pct_may = porcentaje(max(h, m), total_genero)
+        frases.append(f"Se encuestaron <b>{datos['encuestas']} personas</b>. "
+                      f"La mayoría son <b>{mayoria}</b> ({pct_may}%)"
+                      + (f" y tienen en promedio <b>{datos['edad_promedio']} años</b>." if datos["edad_promedio"] != "" else "."))
+    frases.append(frase_top(tablas["motivo"], "El principal motivo para venir a la tienda es"))
+    frases.append(frase_top(tablas["transporte"], "La mayoría llega"))
+    frases.append(frase_top(tablas["origen"], "Los clientes vienen principalmente de"))
+    frases.append(frase_top(tablas["alternativa"], "Si no compraran en OXXO, irían a", minusculas=False))
+    trafico = datos.get("trafico")
+    if trafico:
+        frases.append(f"Frente a la tienda pasan en promedio <b>{trafico['promedio']} personas cada 15 minutos</b> "
+                      f"({trafico['conteos']} conteos).")
+    resumen = lista_resumen(frases)
+    if resumen is not None:
+        historia += seccion("Lo más importante", resumen)
 
     # ---------------- Fachada ----------------
     fachada = imagen_con_pie(manuales["foto_fachada"], "Fachada de la tienda", ANCHO_UTIL, 7.2 * cm)
     if fachada is not None:
         historia += seccion("Fachada", fachada)
 
-    # ---------------- Ritmo de encuestas ----------------
+    # ---------------- Cuándo se hizo el estudio ----------------
+    dia_pico = datos["dia_mas_encuestas"] or "N/D"
+    if datos["cantidad_dia_mas"]:
+        dia_pico = f"{dia_pico} ({datos['cantidad_dia_mas']} encuestas)"
     historia += seccion(
-        "Ritmo de las encuestas",
-        dos_columnas(
-            bloque("Encuestas por día", barras_v(tablas["dias"], alto=3.8 * cm)),
-            bloque("Franja horaria (hora de Colombia)" if datos["hora_local"] else "Franja horaria",
-                   barras_v(tablas["horas"], alto=3.8 * cm)),
-        ),
+        "Cuándo se hizo el estudio",
+        fila_datos([
+            ("Inicio", datos["inicio"]),
+            ("Finalización", datos["finalizacion"]),
+            ("Día con más encuestas", dia_pico),
+            ("Hora con más clientes", datos["hora_pico"]),
+        ]),
     )
 
     # ---------------- Tráfico peatonal ----------------
-    trafico = datos.get("trafico")
     if trafico:
         filas_trafico = [tarjetas_kpi([
-            (trafico["promedio"], "Personas promedio en 15 min"),
-            (trafico["maximo"], "Máximo en 15 min"),
-            (trafico["minimo"], "Mínimo en 15 min"),
+            (trafico["promedio"], "Personas en 15 min (promedio)"),
+            (trafico["maximo"], "Lo más alto en 15 min"),
+            (trafico["minimo"], "Lo más bajo en 15 min"),
             (trafico["conteos"], "Conteos realizados"),
         ])]
         if trafico.get("franjas"):
-            filas_trafico.append(Spacer(1, 6))
-            filas_trafico.append(bloque("Promedio por franja horaria", chips_radio(trafico["franjas"])))
+            filas_trafico.append(Spacer(1, 8))
+            filas_trafico.append(bloque("Promedio por momento del día", chips_radio(trafico["franjas"])))
         historia += seccion("Tráfico peatonal", *filas_trafico)
 
-    # ---------------- Perfil ----------------
-    total_genero = h + m
-    historia += seccion(
-        "Perfil del cliente",
-        dos_columnas(
-            bloque("Género", dona(tablas["genero"], centro=f"{total_genero}", sub="personas")),
-            bloque("Rango de edad", barras_v(tablas["edades"], alto=3.4 * cm)),
-        ),
-        dos_columnas(
-            bloque("Ocupación", tabla_pdf(tablas["ocupacion"], "OCUPACIÓN")),
-            bloque("Estrato", tabla_pdf(tablas["estrato"], "ESTRATO", agrupar=False)),
-        ),
-    )
+    # ---------------- Resultados de la encuesta (en el orden del equipo) ----------------
+    A = ANCHO_COL - 28  # ancho útil dentro de una tarjeta
+    frase_genero = ""
+    if total_genero:
+        frase_genero = (f"De cada 10 clientes, <b>{round(m * 10 / total_genero)}</b> son mujeres "
+                        f"y <b>{round(h * 10 / total_genero)}</b> son hombres.")
 
-    # ---------------- Hábitos ----------------
+    p_edad = bloque_tarjeta("1 · Edad", frase_top(tablas["edades"], "El grupo de edad más común es"),
+                            barras_v(tablas["edades"], ancho=A, alto=3.4 * cm))
+    p_estrato = bloque_tarjeta("2 · Estrato", frase_top(tablas["estrato"], "El estrato que más se repite es el"),
+                               lista_top(tablas["estrato"], ancho=A, color=AZUL))
+    p_genero = bloque_tarjeta("3 · Género", frase_genero,
+                              dona(tablas["genero"], ancho=A, centro=f"{total_genero}", sub="personas"))
+    p_origen = bloque_tarjeta("4 · ¿De dónde viene?", frase_top(tablas["origen"], "La mayoría viene de"),
+                              lista_top(tablas["origen"], ancho=A))
+    p_destino = bloque_tarjeta("5 · ¿A dónde va?", frase_top(tablas["destino"], "La mayoría va hacia"),
+                               lista_top(tablas["destino"], ancho=A, color=AZUL))
+    p_ocupacion = bloque_tarjeta("6 · Ocupación", frase_top(tablas["ocupacion"], "La ocupación más frecuente es"),
+                                 lista_top(tablas["ocupacion"], ancho=A))
+    p_transporte = bloque_tarjeta("7 · Medio utilizado para llegar",
+                                  frase_top(tablas["transporte"], "La mayoría llega"),
+                                  lista_top(tablas["transporte"], ancho=A, color=AZUL))
+    p_alternativa = bloque_tarjeta("8 · ¿Dónde compraría?",
+                                   frase_top(tablas["alternativa"], "Si no fuera en OXXO, compraría en",
+                                             minusculas=False),
+                                   lista_top(tablas["alternativa"], ancho=A))
+    p_motivo = bloque_tarjeta("9 · ¿Por qué compraría ahí?",
+                              frase_top(tablas["motivo"], "El motivo principal es"),
+                              lista_top(tablas["motivo"], ancho=ANCHO_UTIL - 28, n=5),
+                              ancho=ANCHO_UTIL)
+
+    filas_resultados = [
+        dos_columnas(p_edad, p_estrato),
+        dos_columnas(p_genero, p_origen),
+        dos_columnas(p_destino, p_ocupacion),
+        dos_columnas(p_transporte, p_alternativa),
+        p_motivo,
+    ]
+    historia.append(KeepTogether([TituloSeccion("Resultados de la encuesta"), Spacer(1, 8), filas_resultados[0]]))
+    for fila in filas_resultados[1:]:
+        historia += [Spacer(1, 12), KeepTogether([fila])]
+    historia.append(Spacer(1, 24))
+
+    # ---------------- Otras preguntas ----------------
     planeaba = tablas["planeaba"]
-    pct_si = ""
+    frase_planeaba = ""
     if not planeaba.empty:
         fila_si = planeaba[planeaba["Respuesta"].str.lower().isin(["si", "sí"])]
-        pct_si = f"{int(fila_si['%'].iloc[0])}%" if not fila_si.empty else "0%"
-
+        pct_si = int(fila_si["%"].iloc[0]) if not fila_si.empty else 0
+        frase_planeaba = (f"<b>{pct_si}%</b> ya tenía planeado venir al OXXO; "
+                          f"el <b>{100 - pct_si}%</b> entró sin haberlo planeado.")
+    t_frec = top(tablas["frecuencia"], 1)
+    frase_frec = (f"Lo más común es venir <b>{escape(t_frec[0][0])} "
+                  f"{'vez' if t_frec[0][0] == '1' else 'veces'} por semana</b> ({t_frec[0][1]}%)."
+                  if t_frec else "")
     historia += seccion(
-        "Hábitos de compra",
+        "Otras preguntas",
         dos_columnas(
-            bloque("Principal motivo de compra", tabla_pdf(tablas["motivo"], "MOTIVO")),
-            bloque("Medio de llegada", tabla_pdf(tablas["transporte"], "MEDIO")),
+            bloque_tarjeta("Visitas por semana", frase_frec, lista_top(tablas["frecuencia"], ancho=A)),
+            bloque_tarjeta("¿Planeaba venir?", frase_planeaba),
         ),
-        dos_columnas(
-            bloque("Visitas a la tienda por semana",
-                   barras_v(tablas["frecuencia"], alto=3.4 * cm, titulo_eje="veces por semana")),
-            bloque("¿Planeaba venir al OXXO?",
-                   dona(planeaba, centro=pct_si, sub="sí planeaba"),
-                   nota=(f"Pregunta respondida por {int(planeaba['Cantidad'].sum())} personas."
-                         if not planeaba.empty else None)),
-        ),
-    )
-
-    # ---------------- Origen y destino ----------------
-    historia += seccion(
-        "Origen y destino",
-        dos_columnas(
-            bloque("¿De dónde viene?", tabla_pdf(tablas["origen"], "LUGAR")),
-            bloque("¿Hacia dónde se dirige?", tabla_pdf(tablas["destino"], "LUGAR")),
-        ),
-    )
-
-    # ---------------- Competencia ----------------
-    no_visito = tablas["no_visito"]
-    historia += seccion(
-        "Competencia",
-        dos_columnas(
-            bloque("¿Dónde compraría si no es en OXXO?",
-                   tabla_pdf(tablas["alternativa"], "COMPETIDOR")),
-            bloque("Si hay un OXXO más cerca, ¿por qué no lo visitó?",
-                   tabla_pdf(no_visito, "MOTIVO"),
-                   nota=(f"Pregunta respondida por {int(no_visito['Cantidad'].sum())} personas."
-                         if not no_visito.empty else None)),
-        ),
+        bloque_tarjeta("¿Por qué no fue al OXXO más cercano?",
+                       frase_top(tablas["no_visito"], "La razón principal es"),
+                       lista_top(tablas["no_visito"], ancho=ANCHO_UTIL - 28, color=AZUL),
+                       ancho=ANCHO_UTIL),
     )
 
     # ---------------- Servicio ----------------
+    nota_servicio = (f"{datos['servicio_promedio']} / 5" if datos["servicio_promedio"] != "" else "N/D")
     historia += seccion(
         "Servicio",
         dos_columnas(
-            bloque("Calificación del servicio (1 a 5)",
-                   tabla_pdf(tablas["servicio"], "CALIFICACIÓN", agrupar=False)),
-            bloque("Percepción del servicio",
-                   caja_texto(manuales["percepcion"], ancho=ANCHO_COL,
-                              fondo=GRIS_SUAVE, borde=ROJO)),
+            tarjeta([Paragraph("CALIFICACIÓN PROMEDIO", E_EYEBROW), Spacer(1, 6),
+                     Paragraph(nota_servicio, E_GRANDE), Spacer(1, 6),
+                     Paragraph(frase_top(tablas["servicio"], "La nota que más dieron fue") or "", E_FRASE)]),
+            tarjeta([Paragraph("PERCEPCIÓN", E_EYEBROW), Spacer(1, 6),
+                     Paragraph(texto_seguro(manuales["percepcion"]) or "Sin información diligenciada.",
+                               E_FRASE if manuales["percepcion"] else E_VACIO)]),
         ),
     )
 
@@ -1261,7 +1511,7 @@ def crear_pdf(datos, manuales, tablas):
     zona = []
     chips = chips_radio(manuales["radio"])
     if chips is not None:
-        zona.append(bloque("Radio de influencia (encuestados por distancia)", chips))
+        zona.append(bloque("Encuestados según la distancia a la tienda", chips))
 
     img_radio = imagen_con_pie(manuales["imagen_radio"], "Radio de influencia", ANCHO_COL, 7.5 * cm)
     img_iso = imagen_con_pie(manuales["imagen_isocrona"], "Isócrona", ANCHO_COL, 7.5 * cm)
@@ -1278,10 +1528,10 @@ def crear_pdf(datos, manuales, tablas):
     if zona:
         historia += seccion("Zona de influencia", *zona)
 
-    # ---------------- Insights ----------------
+    # ---------------- Conclusiones ----------------
     insights = bloque_insights([manuales["insight1"], manuales["insight2"], manuales["insight3"]])
     if insights is not None:
-        historia += seccion("Insights clave", insights)
+        historia += seccion("Conclusiones del estudio", tarjeta(insights, ancho=ANCHO_UTIL))
 
     # ---------------- Registro fotográfico ----------------
     grilla = grilla_fotos(manuales["fotos"])
@@ -1297,9 +1547,12 @@ def crear_pdf(datos, manuales, tablas):
 # INTERFAZ
 # =========================================================
 
+LOGO_REPO = leer_logo()
+if LOGO_REPO:
+    st.image(LOGO_REPO, width=110)
 st.title("Generador de Reporte EOD OXXO")
 st.write(
-    "Las encuestas se leen solas de ArcGIS Online (o desde un CSV), eliges el **CR** y completas la información del análisis. "
+    "Las encuestas se leen solas de ArcGIS Online (o desde un CSV), buscas la **tienda por su nombre** y completas la información del análisis. "
     "El reporte se descarga en **PDF**."
 )
 
@@ -1311,6 +1564,14 @@ with st.sidebar:
         help="Survey123 guarda la fecha de creación en hora UTC (5 horas más). "
              "Desmárcalo si tus horas ya están en hora local.",
     )
+    logo_subido = None
+    if not LOGO_REPO:
+        st.subheader("Logo de OXXO")
+        logo_subido = st.file_uploader(
+            "Sube el logo (PNG) para que salga arriba en el reporte",
+            type=["png", "jpg", "jpeg"],
+            help="Para no subirlo cada vez: guárdalo en GitHub con el nombre logo_oxxo.png",
+        )
 
 
 # =========================================================
@@ -1342,6 +1603,7 @@ if origen == opciones_origen[0]:
     if st.button("🔄 Traer datos nuevos"):
         cargar_eod_arcgis.clear()
         coordenadas_tienda.clear()
+        nombres_tiendas.clear()
         st.rerun()
 else:
     archivo = st.file_uploader("Selecciona el CSV de encuestas", type=["csv"])
@@ -1420,29 +1682,35 @@ st.success(
 st.header("2. Seleccionar tienda")
 
 conteo_cr = df[col_cr].value_counts()
-crs = sorted(conteo_cr.index)
 
-c1, c2 = st.columns([1, 2])
-with c1:
-    cr_seleccionado = st.selectbox(
-        "CR",
-        crs,
-        format_func=lambda cr: f"{cr}  ({conteo_cr[cr]} encuestas)",
-    )
-with c2:
-    nombre_sugerido = ""
-    if credenciales:
-        try:
-            _t = coordenadas_tienda(*credenciales, cr_seleccionado)
-            nombre_sugerido = _t[2] if _t else ""
-        except Exception:
-            nombre_sugerido = ""
-    nombre_tienda = st.text_input(
-        "Nombre de la tienda estudiada",
-        value=nombre_sugerido,
-        key=f"nombre_{cr_seleccionado}",
-        placeholder="Escribe el nombre de la tienda. Ej: OXXO Cedritos Calle 140",
-    )
+mapa_nombres = {}
+if credenciales:
+    try:
+        mapa_nombres = nombres_tiendas(*credenciales)
+    except Exception:
+        mapa_nombres = {}
+
+
+def nombre_de(cr):
+    return mapa_nombres.get(str(cr).strip(), "")
+
+
+# Se ordenan por nombre para buscarlas fácil
+crs = sorted(conteo_cr.index, key=lambda cr: (nombre_de(cr) or str(cr)).upper())
+
+cr_seleccionado = st.selectbox(
+    "Busca la tienda por su nombre (puedes escribir para buscar)",
+    crs,
+    format_func=lambda cr: (f"{nombre_de(cr)}  ·  {conteo_cr[cr]} encuestas"
+                            if nombre_de(cr) else f"CR {cr}  ·  {conteo_cr[cr]} encuestas"),
+)
+nombre_tienda = st.text_input(
+    "Nombre que saldrá en el reporte (puedes ajustarlo)",
+    value=nombre_de(cr_seleccionado),
+    key=f"nombre_{cr_seleccionado}",
+    placeholder="Ej: OXXO Cedritos Calle 140",
+)
+st.caption(f"Código interno (CR): {cr_seleccionado}")
 
 datos_tienda = df[df[col_cr] == cr_seleccionado].copy()
 
@@ -1674,38 +1942,32 @@ if col_x is not None and col_y is not None:
 # 4. PERFIL DEL CLIENTE
 # =========================================================
 
-st.header("4. Perfil del cliente")
+st.header("4. Resultados de la encuesta")
 
-p1, p2 = st.columns(2)
-with p1:
-    st.subheader("Género")
-    grafico_dona_app(tablas["genero"])
-with p2:
-    st.subheader("Rango de edad")
-    grafico_barras_app(tablas["edades"], horizontal=False)
+PREGUNTAS_APP = [
+    ("1. Edad", "edades", dict(horizontal=False)),
+    ("2. Estrato", "estrato", dict(horizontal=False)),
+    ("3. Género", "genero", None),
+    ("4. ¿De dónde viene?", "origen", {}),
+    ("5. ¿A dónde va?", "destino", {}),
+    ("6. Ocupación", "ocupacion", {}),
+    ("7. Medio utilizado para llegar", "transporte", {}),
+    ("8. ¿Dónde compraría?", "alternativa", {}),
+    ("9. ¿Por qué compraría ahí?", "motivo", {}),
+]
+for k in range(0, len(PREGUNTAS_APP), 2):
+    columnas_preg = st.columns(2)
+    for col, (titulo_p, clave_p, opciones_p) in zip(columnas_preg, PREGUNTAS_APP[k:k + 2]):
+        with col:
+            st.subheader(titulo_p)
+            if opciones_p is None:
+                grafico_dona_app(tablas[clave_p])
+            else:
+                grafico_barras_app(tablas[clave_p], **opciones_p)
+            if clave_p == "alternativa":
+                st.caption("Los nombres escritos distinto (D1 / d1, Carrulla / Carulla…) se agrupan solos.")
 
-p3, p4 = st.columns(2)
-with p3:
-    st.subheader("Estrato")
-    grafico_barras_app(tablas["estrato"], horizontal=False)
-with p4:
-    st.subheader("Ocupación")
-    grafico_barras_app(tablas["ocupacion"])
-
-
-# =========================================================
-# 5. HÁBITOS, MOVILIDAD Y COMPETENCIA
-# =========================================================
-
-st.header("5. Hábitos de compra")
-
-h1, h2 = st.columns(2)
-with h1:
-    st.subheader("Principal motivo de compra")
-    grafico_barras_app(tablas["motivo"])
-with h2:
-    st.subheader("Medio de llegada")
-    grafico_barras_app(tablas["transporte"])
+st.header("5. Otras preguntas")
 
 h3, h4 = st.columns(2)
 with h3:
@@ -1715,24 +1977,10 @@ with h4:
     st.subheader("¿Planeaba venir al OXXO?")
     grafico_dona_app(tablas["planeaba"])
 
-o1, o2 = st.columns(2)
-with o1:
-    st.subheader("¿De dónde viene?")
-    grafico_barras_app(tablas["origen"])
-with o2:
-    st.subheader("¿Hacia dónde se dirige?")
-    grafico_barras_app(tablas["destino"])
+st.subheader("¿Por qué no visitó el OXXO más cercano?")
+grafico_barras_app(tablas["no_visito"])
 
-st.header("6. Competencia y servicio")
-
-c1, c2 = st.columns(2)
-with c1:
-    st.subheader("¿Dónde compraría si no es en OXXO?")
-    grafico_barras_app(tablas["alternativa"])
-    st.caption("Los nombres escritos distinto (D1 / d1, Carrulla / Carulla…) se agrupan solos.")
-with c2:
-    st.subheader("¿Por qué no visitó el OXXO más cercano?")
-    grafico_barras_app(tablas["no_visito"])
+st.header("6. Servicio")
 
 st.subheader("Calificación del servicio")
 grafico_barras_app(tablas["servicio"], max_filas=10)
@@ -1891,6 +2139,7 @@ datos = {
 }
 
 manuales = {
+    "logo": LOGO_REPO or (logo_subido.getvalue() if logo_subido else None),
     "percepcion": percepcion,
     "radio": radio,
     "foto_fachada": foto_fachada,
