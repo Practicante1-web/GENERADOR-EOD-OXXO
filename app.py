@@ -1,3 +1,4 @@
+import math
 import unicodedata
 from io import BytesIO
 from datetime import datetime
@@ -5,6 +6,7 @@ from xml.sax.saxutils import escape
 
 import altair as alt
 import pandas as pd
+import requests
 import streamlit as st
 from PIL import Image as PILImage, ImageOps
 
@@ -229,6 +231,150 @@ def leer_fechas(serie, convertir_utc):
             .dt.tz_localize(None)
         )
     return fechas
+
+
+# =========================================================
+# CONEXIÓN CON ARCGIS ONLINE (no gasta créditos: solo consulta)
+# Usuario y clave van en Streamlit › Settings › Secrets:
+#   [arcgis]
+#   usuario = "..."
+#   clave = "..."
+# =========================================================
+
+PORTAL = "https://oxxocol.maps.arcgis.com"
+URL_EOD = "https://services.arcgis.com/mcvxP1ZaVXPjA6pf/arcgis/rest/services/Piloto1_OXXOChico_EOD/FeatureServer/0"
+URL_TIENDAS = "https://services.arcgis.com/mcvxP1ZaVXPjA6pf/arcgis/rest/services/TIENDASEP26/FeatureServer/0"
+
+
+def credenciales_arcgis():
+    try:
+        datos = st.secrets["arcgis"]
+        return str(datos["usuario"]), str(datos["clave"])
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3000, show_spinner=False)
+def token_arcgis(usuario, clave):
+    r = requests.post(
+        f"{PORTAL}/sharing/rest/generateToken",
+        data={"username": usuario, "password": clave, "referer": PORTAL,
+              "expiration": 60, "f": "json"},
+        timeout=30,
+    )
+    datos = r.json()
+    if "token" not in datos:
+        raise RuntimeError("ArcGIS no aceptó el usuario o la clave guardados en Secrets.")
+    return datos["token"]
+
+
+def consultar_capa(url, token, where="1=1"):
+    """Trae todos los registros de una capa (por páginas), en WGS84."""
+    info = requests.get(url, params={"f": "json", "token": token}, timeout=30).json()
+    if "error" in info:
+        raise RuntimeError(f"No pude leer la capa: {info['error'].get('message', '')}")
+    paso = int(info.get("maxRecordCount") or 1000)
+    registros, inicio = [], 0
+    while True:
+        datos = requests.post(f"{url}/query", data={
+            "where": where, "outFields": "*", "returnGeometry": "true", "outSR": 4326,
+            "resultOffset": inicio, "resultRecordCount": paso, "f": "json", "token": token,
+        }, timeout=60).json()
+        if "error" in datos:
+            raise RuntimeError(f"No pude consultar la capa: {datos['error'].get('message', '')}")
+        lote = datos.get("features", [])
+        registros += lote
+        if not lote or not datos.get("exceededTransferLimit"):
+            break
+        inicio += len(lote)
+    return info, registros
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def cargar_eod_arcgis(usuario, clave):
+    """Arma la misma tabla que tenía el CSV de EOD_OXXO (mismos nombres de columnas)."""
+    token = token_arcgis(usuario, clave)
+    info, registros = consultar_capa(URL_EOD, token)
+    campos = info.get("fields", [])
+    alias = {f["name"]: (f.get("alias") or f["name"]) for f in campos}
+    fechas = [f["name"] for f in campos if f.get("type") == "esriFieldTypeDate"]
+
+    filas = []
+    for reg in registros:
+        fila = dict(reg.get("attributes", {}))
+        geom = reg.get("geometry") or {}
+        fila["x"] = geom.get("x")
+        fila["y"] = geom.get("y")
+        filas.append(fila)
+    df = pd.DataFrame(filas)
+
+    for campo in fechas:
+        if campo in df.columns:
+            df[campo] = pd.to_datetime(df[campo], unit="ms", errors="coerce").dt.strftime("%m/%d/%Y %I:%M:%S %p")
+
+    # Nombres como en el CSV exportado (alias), sin tocar los campos nuevos
+    df = df.rename(columns={c: alias.get(c, c) for c in df.columns
+                            if c not in ("x", "y", "tipo_registro", "hora_inicio", "hora_fin",
+                                         "conteo_personas", "observacion", "insight")})
+    return df
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def coordenadas_tienda(usuario, clave, cr):
+    """Latitud, longitud y nombre de la tienda en TIENDASEP26."""
+    token = token_arcgis(usuario, clave)
+    _, registros = consultar_capa(URL_TIENDAS, token, where=f"CR='{str(cr).replace(chr(39), '')}'")
+    if not registros:
+        return None
+    at = registros[0]["attributes"]
+    geom = registros[0].get("geometry") or {}
+    lat = at.get("Y") if at.get("Y") is not None else geom.get("y")
+    lon = at.get("X") if at.get("X") is not None else geom.get("x")
+    if lat is None or lon is None:
+        return None
+    return float(lat), float(lon), str(at.get("NAME") or "").strip()
+
+
+def distancia_m(lat1, lon1, lat2, lon2):
+    """Distancia en metros entre dos coordenadas (fórmula de Haversine)."""
+    r = 6371000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def texto_radios(datos, col_x, col_y, lat_t, lon_t):
+    """'100m: 47 | 200m: 48 | 300m: 74 | +300m: 67' a partir de los puntos de las encuestas."""
+    if col_x is None or col_y is None:
+        return ""
+    puntos = datos[[col_y, col_x]].apply(pd.to_numeric, errors="coerce").dropna()
+    if puntos.empty:
+        return ""
+    d = [distancia_m(lat_t, lon_t, la, lo) for la, lo in zip(puntos[col_y], puntos[col_x])]
+    serie = pd.Series(d)
+    a = int((serie <= 100).sum())
+    b = int(((serie > 100) & (serie <= 200)).sum())
+    c = int(((serie > 200) & (serie <= 300)).sum())
+    e = int((serie > 300).sum())
+    return f"100m: {a} | 200m: {b} | 300m: {c} | +300m: {e}"
+
+
+def franja(hora):
+    if hora is None:
+        return "Sin hora"
+    return "Mañana" if hora < 12 else ("Tarde" if hora < 18 else "Noche")
+
+
+def leer_hora(valor):
+    """'09:13:00.000-05:00' o '9:13' -> 9 (hora)."""
+    texto = str(valor or "").strip()
+    if not texto or texto.lower() == "nan":
+        return None
+    try:
+        return int(texto.split(":")[0])
+    except ValueError:
+        return None
 
 
 def agrupar_otros(tabla, max_filas=8):
@@ -1025,6 +1171,20 @@ def crear_pdf(datos, manuales, tablas):
         ),
     )
 
+    # ---------------- Tráfico peatonal ----------------
+    trafico = datos.get("trafico")
+    if trafico:
+        filas_trafico = [tarjetas_kpi([
+            (trafico["promedio"], "Personas promedio en 15 min"),
+            (trafico["maximo"], "Máximo en 15 min"),
+            (trafico["minimo"], "Mínimo en 15 min"),
+            (trafico["conteos"], "Conteos realizados"),
+        ])]
+        if trafico.get("franjas"):
+            filas_trafico.append(Spacer(1, 6))
+            filas_trafico.append(bloque("Promedio por franja horaria", chips_radio(trafico["franjas"])))
+        historia += seccion("Tráfico peatonal", *filas_trafico)
+
     # ---------------- Perfil ----------------
     total_genero = h + m
     historia += seccion(
@@ -1139,7 +1299,7 @@ def crear_pdf(datos, manuales, tablas):
 
 st.title("Generador de Reporte EOD OXXO")
 st.write(
-    "Carga el CSV de encuestas, elige el **CR** y completa la información del análisis. "
+    "Las encuestas se leen solas de ArcGIS Online (o desde un CSV), eliges el **CR** y completas la información del análisis. "
     "El reporte se descarga en **PDF**."
 )
 
@@ -1157,21 +1317,57 @@ with st.sidebar:
 # 1. CARGAR CSV
 # =========================================================
 
-st.header("1. Cargar archivo de encuestas")
+st.header("1. Cargar encuestas")
 
-archivo = st.file_uploader("Selecciona el CSV de encuestas", type=["csv"])
+credenciales = credenciales_arcgis()
+opciones_origen = ["Directo de ArcGIS Online (automático)", "Subir CSV"]
+origen = st.radio(
+    "¿De dónde tomo las encuestas?",
+    opciones_origen,
+    index=0 if credenciales else 1,
+    horizontal=True,
+)
 
-if archivo is None:
-    st.info("Primero carga el archivo EOD_OXXO.")
-    st.stop()
+if origen == opciones_origen[0]:
+    if not credenciales:
+        st.error("Falta el usuario y la clave de ArcGIS en Streamlit › Settings › Secrets. "
+                 "Mientras tanto puedes usar la opción 'Subir CSV'.")
+        st.stop()
+    try:
+        with st.spinner("Leyendo las encuestas de ArcGIS Online..."):
+            df = cargar_eod_arcgis(*credenciales)
+    except Exception as e:
+        st.error(f"No pude leer ArcGIS Online: {e}. Puedes usar la opción 'Subir CSV'.")
+        st.stop()
+    if st.button("🔄 Traer datos nuevos"):
+        cargar_eod_arcgis.clear()
+        coordenadas_tienda.clear()
+        st.rerun()
+else:
+    archivo = st.file_uploader("Selecciona el CSV de encuestas", type=["csv"])
 
-try:
-    df = pd.read_csv(archivo, encoding="utf-8")
-except Exception:
-    archivo.seek(0)
-    df = pd.read_csv(archivo, encoding="latin-1")
+    if archivo is None:
+        st.info("Primero carga el archivo EOD_OXXO.")
+        st.stop()
+
+    try:
+        df = pd.read_csv(archivo, encoding="utf-8")
+    except Exception:
+        archivo.seek(0)
+        df = pd.read_csv(archivo, encoding="latin-1")
 
 df.columns = [str(c).strip() for c in df.columns]
+
+# Separar encuestas, conteos de tráfico y cierres (encuesta nueva de Survey123).
+col_tipo = buscar_columna(df, ["tipo_registro"])
+if col_tipo is not None:
+    tipo = df[col_tipo].fillna("").astype(str).str.strip()
+    registros_conteo = df[tipo == "Conteo"].copy()
+    registros_cierre = df[tipo == "Cierre"].copy()
+    df = df[tipo.isin(["", "Encuesta", "nan"])].copy()
+else:
+    registros_conteo = df.iloc[0:0].copy()
+    registros_cierre = df.iloc[0:0].copy()
 
 
 # =========================================================
@@ -1234,13 +1430,36 @@ with c1:
         format_func=lambda cr: f"{cr}  ({conteo_cr[cr]} encuestas)",
     )
 with c2:
+    nombre_sugerido = ""
+    if credenciales:
+        try:
+            _t = coordenadas_tienda(*credenciales, cr_seleccionado)
+            nombre_sugerido = _t[2] if _t else ""
+        except Exception:
+            nombre_sugerido = ""
     nombre_tienda = st.text_input(
         "Nombre de la tienda estudiada",
+        value=nombre_sugerido,
         key=f"nombre_{cr_seleccionado}",
         placeholder="Escribe el nombre de la tienda. Ej: OXXO Cedritos Calle 140",
     )
 
 datos_tienda = df[df[col_cr] == cr_seleccionado].copy()
+
+col_cr_conteo = buscar_columna(registros_conteo, ["Nombre tienda estudiada", "Nombre_tienda", "CR", "Tienda"])
+conteos_tienda = (registros_conteo[registros_conteo[col_cr_conteo].astype(str).str.strip() == cr_seleccionado].copy()
+                  if col_cr_conteo is not None else registros_conteo.iloc[0:0].copy())
+col_cr_cierre = buscar_columna(registros_cierre, ["Nombre tienda estudiada", "Nombre_tienda", "CR", "Tienda"])
+cierres_tienda = (registros_cierre[registros_cierre[col_cr_cierre].astype(str).str.strip() == cr_seleccionado].copy()
+                  if col_cr_cierre is not None else registros_cierre.iloc[0:0].copy())
+
+# Coordenadas de la tienda (para los radios) desde TIENDASEP26
+info_tienda = None
+if credenciales:
+    try:
+        info_tienda = coordenadas_tienda(*credenciales, cr_seleccionado)
+    except Exception:
+        info_tienda = None
 
 
 # ---------------------------------------------------------
@@ -1533,15 +1752,92 @@ with st.expander("📋 Ver todas las tablas en detalle"):
 # 7. INFORMACIÓN MANUAL
 # =========================================================
 
+# =========================================================
+# TRÁFICO PEATONAL (conteos de 15 minutos de la encuesta)
+# =========================================================
+
+def filtrar_por_rango(tabla):
+    """Deja solo los registros dentro del rango de fechas elegido para la tienda."""
+    if tabla.empty or col_fecha is None or col_fecha not in tabla.columns:
+        return tabla
+    try:
+        fechas_t = leer_fechas(tabla[col_fecha], convertir_utc).dt.date
+        return tabla[fechas_t.isna() | ((fechas_t >= inicio_rango) & (fechas_t <= fin_rango))]
+    except NameError:
+        return tabla
+    except Exception:
+        return tabla
+
+
+conteos_tienda = filtrar_por_rango(conteos_tienda)
+cierres_tienda = filtrar_por_rango(cierres_tienda)
+
+trafico = None
+st.header("Tráfico peatonal")
+if conteos_tienda.empty:
+    st.caption("No hay conteos de tráfico registrados en la app para esta tienda.")
+else:
+    tabla_conteos = pd.DataFrame({
+        "Fecha": leer_fechas(conteos_tienda[col_fecha], convertir_utc).dt.strftime("%d/%m/%Y")
+        if col_fecha in conteos_tienda.columns else "",
+        "Inicio": conteos_tienda["hora_inicio"].astype(str).str[:5] if "hora_inicio" in conteos_tienda.columns else "",
+        "Fin": conteos_tienda["hora_fin"].astype(str).str[:5] if "hora_fin" in conteos_tienda.columns else "",
+        "Personas": pd.to_numeric(conteos_tienda.get("conteo_personas"), errors="coerce"),
+        "Observación": conteos_tienda.get("observacion", pd.Series(dtype=str)).fillna(""),
+    })
+    tabla_conteos["Franja"] = [franja(leer_hora(h)) for h in conteos_tienda.get("hora_inicio", [None] * len(conteos_tienda))]
+    validos = tabla_conteos["Personas"].dropna()
+    validos = validos[validos > 0]
+    if not validos.empty:
+        trafico = {
+            "conteos": int(len(validos)),
+            "promedio": int(round(validos.mean())),
+            "maximo": int(validos.max()),
+            "minimo": int(validos.min()),
+        }
+        t1, t2, t3, t4 = st.columns(4)
+        t1.metric("Personas promedio (15 min)", trafico["promedio"])
+        t2.metric("Máximo", trafico["maximo"])
+        t3.metric("Mínimo", trafico["minimo"])
+        t4.metric("Conteos realizados", trafico["conteos"])
+        por_franja = tabla_conteos.dropna(subset=["Personas"]).groupby("Franja")["Personas"].mean().round()
+        trafico["franjas"] = " | ".join(f"{k}: {int(v)}" for k, v in por_franja.items() if k != "Sin hora")
+        if trafico["franjas"]:
+            st.caption("Promedio por franja: " + trafico["franjas"])
+    with st.expander("Ver todos los conteos"):
+        st.dataframe(tabla_conteos, hide_index=True, use_container_width=True)
+
+
 st.header("7. Información manual")
-st.info("Lo que dejes vacío no aparece en el PDF.")
+st.info("Lo que dejes vacío no aparece en el PDF. Lo que viene de la app ya está escrito, y lo puedes corregir.")
+
+# Percepción: el último cierre que escribió la encuestadora en la app
+percepcion_app = ""
+if "insight" in cierres_tienda.columns:
+    textos = cierres_tienda["insight"].dropna().astype(str).str.strip()
+    textos = textos[textos != ""]
+    if not textos.empty:
+        percepcion_app = textos.iloc[-1]
+
+# Radio de influencia: se calcula con la distancia de cada encuestado a la tienda
+radio_auto = ""
+if info_tienda is not None:
+    radio_auto = texto_radios(datos_tienda, col_x, col_y, info_tienda[0], info_tienda[1])
 
 foto_fachada = st.file_uploader("Foto de la fachada", type=["jpg", "jpeg", "png"], key="foto_fachada")
 
-percepcion = st.text_area("Percepción del servicio", placeholder="Escribe aquí la percepción del servicio...")
+percepcion = st.text_area(
+    "Percepción del servicio" + (" (escrita en la app)" if percepcion_app else ""),
+    value=percepcion_app,
+    height=220 if percepcion_app else None,
+    key=f"percepcion_{cr_seleccionado}",
+    placeholder="Escribe aquí la percepción del servicio...",
+)
 
 radio = st.text_input(
-    "Radio de influencia",
+    "Radio de influencia" + (" (calculado automáticamente)" if radio_auto else ""),
+    value=radio_auto,
+    key=f"radio_{cr_seleccionado}",
     placeholder="Ejemplo: 100m: 47 | 200m: 48 | 300m: 74 | +300m: 67",
 )
 
@@ -1591,6 +1887,7 @@ datos = {
     "estrato": estrato_principal,
     "estrato_porcentaje": estrato_porcentaje,
     "servicio_promedio": servicio_promedio,
+    "trafico": trafico,
 }
 
 manuales = {
