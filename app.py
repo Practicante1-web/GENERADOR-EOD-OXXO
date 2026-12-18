@@ -393,6 +393,28 @@ def cargar_eod_arcgis(usuario, clave):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
+def foto_fachada_arcgis(usuario, clave, cr):
+    """Foto de la fachada tomada en Survey123 ("Inicio de tienda"). Devuelve bytes o None."""
+    token = token_arcgis(usuario, clave)
+    cr_limpio = str(cr).replace("'", "''").strip()
+    datos = requests.post(f"{URL_EOD}/query", data={
+        "where": f"tipo_registro = 'Inicio' AND Nombre_tienda = '{cr_limpio}'",
+        "returnIdsOnly": "true", "f": "json", "token": token,
+    }, timeout=30).json()
+    ids = sorted(datos.get("objectIds") or [], reverse=True)  # la más reciente primero
+    for oid in ids:
+        info = requests.get(f"{URL_EOD}/{oid}/attachments",
+                            params={"f": "json", "token": token}, timeout=30).json()
+        for adj in info.get("attachmentInfos", []):
+            if str(adj.get("contentType", "")).startswith("image"):
+                r = requests.get(f"{URL_EOD}/{oid}/attachments/{adj['id']}",
+                                 params={"token": token}, timeout=60)
+                if r.ok and r.content:
+                    return r.content
+    return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def nombres_tiendas(usuario, clave):
     """Diccionario CR -> nombre de la tienda, leído de TIENDASEP26 una sola vez."""
     token = token_arcgis(usuario, clave)
@@ -1580,6 +1602,7 @@ if origen == opciones_origen[0]:
         cargar_eod_arcgis.clear()
         coordenadas_tienda.clear()
         nombres_tiendas.clear()
+        foto_fachada_arcgis.clear()
         st.rerun()
 else:
     archivo = st.file_uploader("Selecciona el CSV de encuestas", type=["csv"])
@@ -2035,7 +2058,18 @@ radio_auto = ""
 if info_tienda is not None:
     radio_auto = texto_radios(datos_tienda, col_x, col_y, info_tienda[0], info_tienda[1])
 
-foto_fachada = st.file_uploader("Foto de la fachada", type=["jpg", "jpeg", "png"], key="foto_fachada")
+foto_fachada = st.file_uploader("Foto de la fachada", type=["jpg", "jpeg", "png"], key=f"foto_fachada_{cr_seleccionado}",
+                                help="Si la persona en campo la tomó en Survey123 (Inicio de tienda), aparece sola. Si subes otra, se usa la que subas.")
+if foto_fachada is None and credenciales:
+    try:
+        foto_app = foto_fachada_arcgis(*credenciales, cr_seleccionado)
+    except Exception:
+        foto_app = None
+    if foto_app:
+        st.image(foto_app, caption="Foto de la fachada (tomada en la app)", width=320)
+        foto_fachada = BytesIO(foto_app)
+    else:
+        st.caption("No hay foto de fachada en la app para esta tienda. Súbela aquí si la tienes.")
 
 percepcion = st.text_area(
     "Percepción del servicio" + (" (escrita en la app)" if percepcion_app else ""),
@@ -2055,22 +2089,22 @@ radio = st.text_input(
 i1, i2 = st.columns(2)
 with i1:
     imagen_radio = st.file_uploader("Pantallazo del radio de influencia",
-                                    type=["jpg", "jpeg", "png"], key="imagen_radio")
+                                    type=["jpg", "jpeg", "png"], key=f"imagen_radio_{cr_seleccionado}")
 with i2:
     imagen_isocrona = st.file_uploader("Pantallazo de la isócrona",
-                                       type=["jpg", "jpeg", "png"], key="imagen_isocrona")
+                                       type=["jpg", "jpeg", "png"], key=f"imagen_isocrona_{cr_seleccionado}")
 
 st.subheader("Insights clave")
-insight1 = st.text_area("Insight 1", placeholder="Escribe el primer insight...")
-insight2 = st.text_area("Insight 2", placeholder="Escribe el segundo insight...")
-insight3 = st.text_area("Insight 3", placeholder="Escribe el tercer insight...")
+insight1 = st.text_area("Insight 1", placeholder="Escribe el primer insight...", key=f"insight1_{cr_seleccionado}")
+insight2 = st.text_area("Insight 2", placeholder="Escribe el segundo insight...", key=f"insight2_{cr_seleccionado}")
+insight3 = st.text_area("Insight 3", placeholder="Escribe el tercer insight...", key=f"insight3_{cr_seleccionado}")
 
 st.subheader("Registro fotográfico")
 fotos = st.file_uploader(
     "Fotografías de la tienda (máximo 4)",
     type=["jpg", "jpeg", "png"],
     accept_multiple_files=True,
-    key="fotos",
+    key=f"fotos_{cr_seleccionado}",
 )
 if len(fotos) > 4:
     st.warning("Solo se usarán las primeras 4 fotografías.")
