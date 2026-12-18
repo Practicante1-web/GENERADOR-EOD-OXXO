@@ -392,26 +392,39 @@ def cargar_eod_arcgis(usuario, clave):
     return df
 
 
+FOTOS_APP = [("foto_fachada", "Fachada de frente"),
+             ("foto_angulo", "Fachada desde otro ángulo"),
+             ("foto_entorno", "La tienda vista de lejos")]
+
+
 @st.cache_data(ttl=600, show_spinner=False)
-def foto_fachada_arcgis(usuario, clave, cr):
-    """Foto de la fachada tomada en Survey123 ("Inicio de tienda"). Devuelve bytes o None."""
+def fotos_app_arcgis(usuario, clave, cr):
+    """Fotos tomadas en Survey123 ("Inicio de tienda"): {nombre_pregunta: bytes}."""
     token = token_arcgis(usuario, clave)
     cr_limpio = str(cr).replace("'", "''").strip()
     datos = requests.post(f"{URL_EOD}/query", data={
         "where": f"tipo_registro = 'Inicio' AND Nombre_tienda = '{cr_limpio}'",
         "returnIdsOnly": "true", "f": "json", "token": token,
     }, timeout=30).json()
-    ids = sorted(datos.get("objectIds") or [], reverse=True)  # la más reciente primero
-    for oid in ids:
+    fotos = {}
+    for oid in sorted(datos.get("objectIds") or [], reverse=True):  # el inicio más reciente primero
         info = requests.get(f"{URL_EOD}/{oid}/attachments",
                             params={"f": "json", "token": token}, timeout=30).json()
-        for adj in info.get("attachmentInfos", []):
-            if str(adj.get("contentType", "")).startswith("image"):
-                r = requests.get(f"{URL_EOD}/{oid}/attachments/{adj['id']}",
-                                 params={"token": token}, timeout=60)
-                if r.ok and r.content:
-                    return r.content
-    return None
+        imagenes = [a for a in info.get("attachmentInfos", [])
+                    if str(a.get("contentType", "")).startswith("image")]
+        for pos, adj in enumerate(imagenes):
+            texto = f"{adj.get('keywords') or ''} {adj.get('name') or ''}".lower()
+            clave_foto = next((k for k, _ in FOTOS_APP if k in texto),
+                              FOTOS_APP[pos][0] if pos < len(FOTOS_APP) else None)
+            if not clave_foto or clave_foto in fotos:
+                continue
+            r = requests.get(f"{URL_EOD}/{oid}/attachments/{adj['id']}",
+                             params={"token": token}, timeout=60)
+            if r.ok and r.content:
+                fotos[clave_foto] = r.content
+        if fotos:
+            break
+    return fotos
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -1194,30 +1207,44 @@ def bloque_insights(insights):
 
 
 def grilla_fotos(fotos):
+    """fotos: lista de archivos o de (archivo, pie). Máximo 4, en 2 columnas, con su pie."""
     if not fotos:
         return None
+    fotos = [f if isinstance(f, tuple) else (f, "") for f in fotos][:4]
     separacion = 0.5 * cm
     ancho = (ANCHO_UTIL - separacion) / 2
     alto = 6.6 * cm
 
-    imagenes = [preparar_imagen(f, ancho, alto) for f in fotos[:4]]
-    if len(imagenes) % 2:
-        imagenes.append("")
+    celdas = []
+    for archivo, pie in fotos:
+        img = preparar_imagen(archivo, ancho, alto)
+        celdas.append(imagen_con_pie_lista(img, pie, ancho))
+    if len(celdas) % 2:
+        celdas.append("")
 
-    filas = [[imagenes[i], "", imagenes[i + 1]] for i in range(0, len(imagenes), 2)]
-    t = Table(filas, colWidths=[ancho, separacion, ancho],
-              rowHeights=[alto + 0.4 * cm] * len(filas))
-    estilos = [
+    filas = [[celdas[i], "", celdas[i + 1]] for i in range(0, len(celdas), 2)]
+    t = Table(filas, colWidths=[ancho, separacion, ancho])
+    t.setStyle(TableStyle([
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 0),
         ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-    ]
-    for f, fila in enumerate(filas):
-        for col in (0, 2):
-            if fila[col] != "":
-                estilos.append(("BACKGROUND", (col, f), (col, f), GRIS_SUAVE))
-    t.setStyle(TableStyle(estilos))
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+    ]))
+    return t
+
+
+def imagen_con_pie_lista(img, pie, ancho):
+    if img is None:
+        return ""
+    filas = [[img]] + ([[Paragraph(texto_seguro(pie), E_PIE_FOTO)]] if pie else [])
+    t = Table(filas, colWidths=[ancho])
+    t.setStyle(TableStyle([
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 1), (-1, 1), 4),
+    ]))
     return t
 
 
@@ -1602,7 +1629,7 @@ if origen == opciones_origen[0]:
         cargar_eod_arcgis.clear()
         coordenadas_tienda.clear()
         nombres_tiendas.clear()
-        foto_fachada_arcgis.clear()
+        fotos_app_arcgis.clear()
         st.rerun()
 else:
     archivo = st.file_uploader("Selecciona el CSV de encuestas", type=["csv"])
@@ -2058,18 +2085,31 @@ radio_auto = ""
 if info_tienda is not None:
     radio_auto = texto_radios(datos_tienda, col_x, col_y, info_tienda[0], info_tienda[1])
 
-foto_fachada = st.file_uploader("Foto de la fachada", type=["jpg", "jpeg", "png"], key=f"foto_fachada_{cr_seleccionado}",
-                                help="Si la persona en campo la tomó en Survey123 (Inicio de tienda), aparece sola. Si subes otra, se usa la que subas.")
-if foto_fachada is None and credenciales:
+st.subheader("Fotos de la tienda")
+fotos_app = {}
+if credenciales:
     try:
-        foto_app = foto_fachada_arcgis(*credenciales, cr_seleccionado)
+        fotos_app = fotos_app_arcgis(*credenciales, cr_seleccionado)
     except Exception:
-        foto_app = None
-    if foto_app:
-        st.image(foto_app, caption="Foto de la fachada (tomada en la app)", width=320)
-        foto_fachada = BytesIO(foto_app)
-    else:
-        st.caption("No hay foto de fachada en la app para esta tienda. Súbela aquí si la tienes.")
+        fotos_app = {}
+if fotos_app:
+    st.success(f"📷 La persona en campo tomó **{len(fotos_app)} de 3 fotos** en la app (Inicio de tienda). Ya están en el reporte.")
+    columnas_fotos = st.columns(3)
+    for n, (clave_f, nombre_f) in enumerate(FOTOS_APP):
+        with columnas_fotos[n]:
+            if clave_f in fotos_app:
+                st.image(fotos_app[clave_f], caption=f"{n + 1}. {nombre_f}", use_container_width=True)
+            else:
+                st.info(f"{n + 1}. {nombre_f}: no se tomó")
+else:
+    st.info("Esta tienda no tiene fotos de la app (Inicio de tienda). Súbelas aquí abajo si las tienes.")
+
+foto_fachada = st.file_uploader(
+    "Cambiar la foto de la fachada (opcional)" if "foto_fachada" in fotos_app else "Foto de la fachada",
+    type=["jpg", "jpeg", "png"], key=f"foto_fachada_{cr_seleccionado}",
+    help="Si subes una foto aquí, se usa en lugar de la tomada en la app.")
+if foto_fachada is None and "foto_fachada" in fotos_app:
+    foto_fachada = BytesIO(fotos_app["foto_fachada"])
 
 percepcion = st.text_area(
     "Percepción del servicio" + (" (escrita en la app)" if percepcion_app else ""),
@@ -2100,15 +2140,20 @@ insight2 = st.text_area("Insight 2", placeholder="Escribe el segundo insight..."
 insight3 = st.text_area("Insight 3", placeholder="Escribe el tercer insight...", key=f"insight3_{cr_seleccionado}")
 
 st.subheader("Registro fotográfico")
-fotos = st.file_uploader(
-    "Fotografías de la tienda (máximo 4)",
+fotos_registro = [(BytesIO(fotos_app[k]), nombre) for k, nombre in FOTOS_APP[1:] if k in fotos_app]
+if fotos_registro:
+    st.caption(f"Ya van {len(fotos_registro)} foto(s) de la app: " + ", ".join(n for _, n in fotos_registro) + ".")
+cupo = 4 - len(fotos_registro)
+fotos_extra = st.file_uploader(
+    f"Fotos adicionales (opcional, máximo {cupo})",
     type=["jpg", "jpeg", "png"],
     accept_multiple_files=True,
     key=f"fotos_{cr_seleccionado}",
 )
-if len(fotos) > 4:
-    st.warning("Solo se usarán las primeras 4 fotografías.")
-    fotos = fotos[:4]
+if len(fotos_extra) > cupo:
+    st.warning(f"Solo se usarán las primeras {cupo} fotografías adicionales.")
+    fotos_extra = fotos_extra[:cupo]
+fotos = fotos_registro + [(f, "") for f in fotos_extra]
 
 
 # =========================================================
