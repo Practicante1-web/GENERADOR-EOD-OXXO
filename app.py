@@ -1917,6 +1917,94 @@ tablas = {
 
 
 # =========================================================
+# SEGUIMIENTO DE CAMPO (solo en pantalla, no va al PDF)
+# =========================================================
+
+DIAS_SEMANA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+
+
+def hora12(ts):
+    if pd.isna(ts):
+        return "N/D"
+    h = ts.hour % 12 or 12
+    return f"{h}:{ts.minute:02d} {'a. m.' if ts.hour < 12 else 'p. m.'}"
+
+
+def rango_hora(h):
+    ini = pd.Timestamp(2000, 1, 1, int(h))
+    fin = pd.Timestamp(2000, 1, 1, (int(h) + 1) % 24)
+    return f"{hora12(ini)} – {hora12(fin)}"
+
+
+def nombre_dia(d):
+    return f"{DIAS_SEMANA[d.weekday()]} {d.day:02d}/{d.month:02d}/{d.year}"
+
+
+st.header("Seguimiento de campo")
+st.caption("Solo se ve aquí (no sale en el PDF). Sirve para responder cómo fue el trabajo de la persona en campo cada día.")
+
+if col_fecha is None or "_fecha" not in datos_tienda.columns or datos_tienda["_fecha"].dropna().empty:
+    st.info("No hay fechas en las encuestas de esta tienda para mostrar el seguimiento.")
+else:
+    fechas_enc = datos_tienda["_fecha"].dropna()
+    if not conteos_tienda.empty and col_fecha in conteos_tienda.columns:
+        fechas_cont = leer_fechas(conteos_tienda[col_fecha], convertir_utc)
+    else:
+        fechas_cont = pd.Series(dtype="datetime64[ns]")
+
+    dias_campo = sorted(set(fechas_enc.dt.date) | set(fechas_cont.dropna().dt.date))
+    filas_seg = []
+    for d in dias_campo:
+        sub = fechas_enc[fechas_enc.dt.date == d]
+        n_cont = int((fechas_cont.dt.date == d).sum()) if not fechas_cont.empty else 0
+        if sub.empty:
+            filas_seg.append({"Día": nombre_dia(d), "Primera encuesta": "—", "Última encuesta": "—",
+                              "Encuestas": 0, "Hora con más encuestas": "—", "Conteos": n_cont})
+            continue
+        hp = sub.dt.hour.value_counts().idxmax()
+        filas_seg.append({"Día": nombre_dia(d), "Primera encuesta": hora12(sub.min()),
+                          "Última encuesta": hora12(sub.max()), "Encuestas": int(len(sub)),
+                          "Hora con más encuestas": rango_hora(hp), "Conteos": n_cont})
+    resumen_seg = pd.DataFrame(filas_seg)
+
+    elegido = st.selectbox(
+        "Elige el día que quieres ver",
+        ["todos"] + dias_campo,
+        format_func=lambda d: f"Todos los días ({len(dias_campo)} días de trabajo)" if d == "todos"
+        else f"{nombre_dia(d)} · {int((fechas_enc.dt.date == d).sum())} encuestas",
+        key=f"dia_seguimiento_{cr_seleccionado}",
+    )
+
+    if elegido == "todos":
+        st.dataframe(resumen_seg, use_container_width=True, hide_index=True)
+    else:
+        sub = fechas_enc[fechas_enc.dt.date == elegido]
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Encuestas del día", int(len(sub)))
+        s2.metric("Empezó", hora12(sub.min()) if not sub.empty else "—")
+        s3.metric("Terminó", hora12(sub.max()) if not sub.empty else "—")
+        s4.metric("Hora con más encuestas",
+                  rango_hora(sub.dt.hour.value_counts().idxmax()) if not sub.empty else "—")
+        if not sub.empty:
+            por_hora = sub.dt.hour.value_counts().sort_index()
+            tabla_horas = pd.DataFrame({"Hora": [rango_hora(h) for h in por_hora.index],
+                                        "Encuestas": por_hora.values})
+            st.markdown("**Encuestas por hora**")
+            st.dataframe(tabla_horas, use_container_width=True, hide_index=True)
+        if not fechas_cont.empty and (fechas_cont.dt.date == elegido).any():
+            c_dia = conteos_tienda[(fechas_cont.dt.date == elegido).values]
+            st.markdown("**Conteos de tráfico del día**")
+            st.dataframe(pd.DataFrame({
+                "Inicio": c_dia.get("hora_inicio", pd.Series(dtype=str)).astype(str).str[:5],
+                "Fin": c_dia.get("hora_fin", pd.Series(dtype=str)).astype(str).str[:5],
+                "Personas": pd.to_numeric(c_dia.get("conteo_personas"), errors="coerce"),
+                "Observación": c_dia.get("observacion", pd.Series(dtype=str)).fillna(""),
+            }), use_container_width=True, hide_index=True)
+        else:
+            st.caption("Ese día no hay conteos de tráfico registrados.")
+
+
+# =========================================================
 # 3. RESUMEN
 # =========================================================
 
@@ -2007,94 +2095,6 @@ with st.expander("📋 Ver todas las tablas en detalle"):
     ]:
         st.write(f"**{titulo}**")
         st.dataframe(tablas[clave], use_container_width=True, hide_index=True)
-
-
-# =========================================================
-# SEGUIMIENTO DE CAMPO (solo en pantalla, no va al PDF)
-# =========================================================
-
-DIAS_SEMANA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
-
-
-def hora12(ts):
-    if pd.isna(ts):
-        return "N/D"
-    h = ts.hour % 12 or 12
-    return f"{h}:{ts.minute:02d} {'a. m.' if ts.hour < 12 else 'p. m.'}"
-
-
-def rango_hora(h):
-    ini = pd.Timestamp(2000, 1, 1, int(h))
-    fin = pd.Timestamp(2000, 1, 1, (int(h) + 1) % 24)
-    return f"{hora12(ini)} – {hora12(fin)}"
-
-
-def nombre_dia(d):
-    return f"{DIAS_SEMANA[d.weekday()]} {d.day:02d}/{d.month:02d}/{d.year}"
-
-
-st.header("Seguimiento de campo")
-st.caption("Solo se ve aquí (no sale en el PDF). Sirve para responder cómo fue el trabajo de la persona en campo cada día.")
-
-if col_fecha is None or "_fecha" not in datos_tienda.columns or datos_tienda["_fecha"].dropna().empty:
-    st.info("No hay fechas en las encuestas de esta tienda para mostrar el seguimiento.")
-else:
-    fechas_enc = datos_tienda["_fecha"].dropna()
-    if not conteos_tienda.empty and col_fecha in conteos_tienda.columns:
-        fechas_cont = leer_fechas(conteos_tienda[col_fecha], convertir_utc)
-    else:
-        fechas_cont = pd.Series(dtype="datetime64[ns]")
-
-    dias_campo = sorted(set(fechas_enc.dt.date) | set(fechas_cont.dropna().dt.date))
-    filas_seg = []
-    for d in dias_campo:
-        sub = fechas_enc[fechas_enc.dt.date == d]
-        n_cont = int((fechas_cont.dt.date == d).sum()) if not fechas_cont.empty else 0
-        if sub.empty:
-            filas_seg.append({"Día": nombre_dia(d), "Primera encuesta": "—", "Última encuesta": "—",
-                              "Encuestas": 0, "Hora con más encuestas": "—", "Conteos": n_cont})
-            continue
-        hp = sub.dt.hour.value_counts().idxmax()
-        filas_seg.append({"Día": nombre_dia(d), "Primera encuesta": hora12(sub.min()),
-                          "Última encuesta": hora12(sub.max()), "Encuestas": int(len(sub)),
-                          "Hora con más encuestas": rango_hora(hp), "Conteos": n_cont})
-    resumen_seg = pd.DataFrame(filas_seg)
-
-    elegido = st.selectbox(
-        "Elige el día que quieres ver",
-        ["todos"] + dias_campo,
-        format_func=lambda d: f"Todos los días ({len(dias_campo)} días de trabajo)" if d == "todos"
-        else f"{nombre_dia(d)} · {int((fechas_enc.dt.date == d).sum())} encuestas",
-        key=f"dia_seguimiento_{cr_seleccionado}",
-    )
-
-    if elegido == "todos":
-        st.dataframe(resumen_seg, use_container_width=True, hide_index=True)
-    else:
-        sub = fechas_enc[fechas_enc.dt.date == elegido]
-        s1, s2, s3, s4 = st.columns(4)
-        s1.metric("Encuestas del día", int(len(sub)))
-        s2.metric("Empezó", hora12(sub.min()) if not sub.empty else "—")
-        s3.metric("Terminó", hora12(sub.max()) if not sub.empty else "—")
-        s4.metric("Hora con más encuestas",
-                  rango_hora(sub.dt.hour.value_counts().idxmax()) if not sub.empty else "—")
-        if not sub.empty:
-            por_hora = sub.dt.hour.value_counts().sort_index()
-            tabla_horas = pd.DataFrame({"Hora": [rango_hora(h) for h in por_hora.index],
-                                        "Encuestas": por_hora.values})
-            st.markdown("**Encuestas por hora**")
-            st.dataframe(tabla_horas, use_container_width=True, hide_index=True)
-        if not fechas_cont.empty and (fechas_cont.dt.date == elegido).any():
-            c_dia = conteos_tienda[(fechas_cont.dt.date == elegido).values]
-            st.markdown("**Conteos de tráfico del día**")
-            st.dataframe(pd.DataFrame({
-                "Inicio": c_dia.get("hora_inicio", pd.Series(dtype=str)).astype(str).str[:5],
-                "Fin": c_dia.get("hora_fin", pd.Series(dtype=str)).astype(str).str[:5],
-                "Personas": pd.to_numeric(c_dia.get("conteo_personas"), errors="coerce"),
-                "Observación": c_dia.get("observacion", pd.Series(dtype=str)).fillna(""),
-            }), use_container_width=True, hide_index=True)
-        else:
-            st.caption("Ese día no hay conteos de tráfico registrados.")
 
 
 # =========================================================
